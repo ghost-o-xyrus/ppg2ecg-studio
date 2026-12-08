@@ -7,6 +7,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+if "PPG2ECG_STUDIO_CACHE" not in os.environ:          # never write into the user's real cache
+    import tempfile
+    os.environ["PPG2ECG_STUDIO_CACHE"] = tempfile.mkdtemp(prefix="ppg2ecg-test-cache-")
 
 from bench import dsp  # noqa: E402
 from bench.datasets import make_synthetic  # noqa: E402

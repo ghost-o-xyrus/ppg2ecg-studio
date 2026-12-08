@@ -37,6 +37,7 @@ class InputTab(QWidget):
 class InputPanel(QFrame):
     fileChosen = Signal(str, str)
     removed = Signal(str)
+    separateChanged = Signal(bool)      # the PPG file's rows: separate recordings (True) or one signal
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -53,15 +54,24 @@ class InputPanel(QFrame):
         self.tabs.addTab(self.ppg, "PPG signal")
         self.tabs.addTab(self.ecg, "True ECG (optional)")
         self.large = QToolButton(text="➕")
-        self.large.setToolTip("Allow large files (up to 2 h): large-file mode arrives in a later version")
-        self.large.setEnabled(False)
+        self.large.setToolTip("Allow large files (up to 2 h)")
+        self.large.setCheckable(True)
         self.tabs.setCornerWidget(self.large, Qt.TopRightCorner)
         lay.addWidget(title)
         lay.addWidget(self.tabs, 1)
         for t in (self.ppg, self.ecg):
             t.fileChosen.connect(self.fileChosen.emit)
             t.removed.connect(self.removed.emit)
+        self.ppg.card.separateChanged.connect(self.separateChanged.emit)
         self.spinner = Spinner(self)
+
+    def set_large(self, on):
+        self.large.blockSignals(True)
+        self.large.setChecked(bool(on))
+        self.large.blockSignals(False)
+        self.large.setToolTip("Large-file mode is on: click to turn it off" if on else "Allow large files (up to 2 h)")
+        for t in (self.ppg, self.ecg):
+            t.drop.set_large(on)
 
     def tab(self, kind) -> InputTab:
         return self.ppg if kind == "ppg" else self.ecg

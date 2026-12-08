@@ -24,6 +24,8 @@ def _warm_up():
         import bench.metrics  # noqa: F401
         import bench.runner  # noqa: F401
         from .intake import pipeline  # noqa: F401
+        import matplotlib.backends.backend_agg  # noqa: F401  (exports)
+        import matplotlib.figure  # noqa: F401
     except Exception:
         traceback.print_exc()
 

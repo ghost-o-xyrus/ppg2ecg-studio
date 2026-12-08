@@ -7,14 +7,15 @@ import sys
 from pathlib import Path
 
 APP_NAME = "PPG2ECG Studio"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.4.0"
+WEIGHTS_RELEASE = "v0.2.0"       # the GitHub Release that holds our weight files (they change rarely)
 
 ROOT = Path(__file__).resolve().parents[1]          # repository folder
-MODELS_DIR = ROOT / "models"
+MODELS_DIR = Path(os.environ.get("PPG2ECG_STUDIO_MODELS", ROOT / "models"))     # override for tests
 WEIGHTS_DIR = Path(os.environ.get("PPG2ECG_STUDIO_WEIGHTS", ROOT / "weights"))   # override for tests
 
 def _release_url() -> str:
-    """Where `setup.py` downloads OUR weights from: the GitHub Release of this version, of the repository this
+    """Where `setup.py` downloads OUR weights from: the GitHub Release WEIGHTS_RELEASE of the repository this
     copy was cloned from (read from .git/config, so no account name is written into the code). Override with
     the PPG2ECG_RELEASE environment variable, or install from files with `setup.py --offline FOLDER`."""
     import re
@@ -23,10 +24,10 @@ def _release_url() -> str:
         m = re.search(r'\[remote "origin"\][^\[]*?url\s*=\s*\S*github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?\s',
                       cfg + "\n")
         if m:
-            return f"https://github.com/{m.group(1)}/{m.group(2)}/releases/download/v{APP_VERSION}"
+            return f"https://github.com/{m.group(1)}/{m.group(2)}/releases/download/{WEIGHTS_RELEASE}"
     except OSError:
         pass
-    return f"https://github.com/YOUR_GITHUB_USERNAME/ppg2ecg-studio/releases/download/v{APP_VERSION}"
+    return f"https://github.com/YOUR_GITHUB_USERNAME/ppg2ecg-studio/releases/download/{WEIGHTS_RELEASE}"
 
 
 RELEASE_URL = os.environ.get("PPG2ECG_RELEASE") or _release_url()

@@ -8,41 +8,11 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QVBoxLayout, QWidget
 
 from .. import config
+from ..display import band, scale, shift  # noqa: F401  (re-exported for the window)
 from . import theme
 
 LABEL_W = 150
 TIME_W = 70
-
-
-def scale(y):
-    """Robust scaling to about [-1, 1] (percentiles, so one artefact does not flatten the trace)."""
-    y = np.asarray(y, float)
-    if len(y) == 0 or np.ptp(y) < 1e-12:
-        return np.zeros_like(y)
-    lo, hi = np.percentile(y, [0.5, 99.5])
-    if hi - lo < 1e-12:
-        lo, hi = y.min(), y.max()
-    return (y - (lo + hi) / 2) / ((hi - lo) / 2)
-
-
-def band(y, on=True):
-    from bench import dsp
-    y = np.asarray(y, float)
-    if not on or len(y) < 64 or np.ptp(y) < 1e-12:
-        return y
-    return dsp.bandpass(y, config.WORK_FS, 0.5, 40.0, order=2)
-
-
-def shift(y, k):
-    """Move a trace k samples earlier (k > 0) keeping its length; the gap is left empty (NaN)."""
-    if k == 0:
-        return y
-    out = np.full_like(y, np.nan)
-    if k > 0:
-        out[:-k] = y[k:]
-    else:
-        out[-k:] = y[:k]
-    return out
 
 
 class Row:
@@ -55,6 +25,9 @@ class Row:
         self.rlines = pg.PlotCurveItem(pen=pg.mkPen(theme.RPEAK, width=0.8, style=Qt.DashLine), connect="pairs")
         self.rlines.setZValue(-10)
         plot.addItem(self.rlines)
+        self.blines = pg.PlotCurveItem(pen=pg.mkPen(theme.ORANGE, width=1.0), connect="pairs")   # recordings
+        self.blines.setZValue(-9)
+        plot.addItem(self.blines)
         self.empty = pg.TextItem("", color=theme.MUTED, anchor=(0, 0.5))
         plot.addItem(self.empty, ignoreBounds=True)
         self.y = None
@@ -69,6 +42,7 @@ class Row:
 
 class PlotArea(QFrame):
     showMetrics = Signal()
+    compareClicked = Signal()
     optionsChanged = Signal()
     hover = Signal(str)
 
@@ -84,23 +58,45 @@ class PlotArea(QFrame):
         st.setContentsMargins(0, 0, 0, 0)
         self.glw = pg.GraphicsLayoutWidget()
         self.glw.ci.setSpacing(0)
+        self.glw2 = pg.GraphicsLayoutWidget()       # an earlier entry, side by side (compare)
+        self.glw2.ci.setSpacing(0)
+        self.glw2.hide()
+        self.head = QWidget()
+        hl = QHBoxLayout(self.head)
+        hl.setContentsMargins(LABEL_W // 2, 0, 0, 2)
+        self.head_cur = QLabel("")
+        self.head_cmp = QLabel("")
+        for lab in (self.head_cur, self.head_cmp):
+            lab.setStyleSheet("font-weight: 600;")
+            hl.addWidget(lab, 1)
+        self.close_cmp = QToolButton(text="✕")
+        self.close_cmp.setObjectName("close")
+        self.close_cmp.setToolTip("Close the comparison")
+        hl.addWidget(self.close_cmp)
+        self.head.hide()
         self.placeholder = QLabel("Drop a PPG file in the Input panel, then press Run all.\n"
                                   "The PPG, the true ECG (if given) and every reconstruction appear here, one "
                                   "under the other.")
         self.placeholder.setAlignment(Qt.AlignCenter)
         self.placeholder.setObjectName("muted")
         st.addWidget(self.placeholder)
-        st.addWidget(self.glw)
+        st.addWidget(self.head)
+        cols = QHBoxLayout()
+        cols.setSpacing(6)
+        cols.addWidget(self.glw, 1)
+        cols.addWidget(self.glw2, 1)
+        st.addLayout(cols, 1)
         self.glw.hide()
         outer.addWidget(self.stage, 1)
 
         strip = QVBoxLayout()
         strip.setSpacing(6)
         self.b_metrics = self._strip("📄", "See metrics")
-        self.b_compare = self._strip("⇆", "Compare with a previous entry (arrives in a later version)")
-        self.b_export = self._strip("💾", "Export (arrives in a later version)")
+        self.b_compare = self._strip("⇆", "Compare with a previous entry")
+        self.b_export = self._strip("💾", "Export (after a model has run)")
         self.b_options = self._strip("⚙", "Display options")
         self.b_metrics.clicked.connect(self.showMetrics.emit)
+        self.b_compare.clicked.connect(self.compareClicked.emit)
         self.b_compare.setEnabled(False)
         self.b_export.setEnabled(False)
         self.b_metrics.setEnabled(False)
@@ -120,10 +116,14 @@ class PlotArea(QFrame):
         outer.addLayout(strip)
 
         self.rows: dict[str, Row] = {}
+        self.rows2: dict[str, Row] = {}
+        self.duration2 = 0.0
+        self.rpeaks2 = np.array([], int)
         self.fs = config.WORK_FS
         self.duration = 0.0
         self.start, self.length = 0.0, float(config.PLOT_DEFAULT_S)
         self.rpeaks = np.array([], int)
+        self.bounds = []                            # boundaries between separate recordings (s)
         self.glw.scene().sigMouseMoved.connect(self._moved)
         self.glw.scene().sigMouseClicked.connect(self._clicked)
 
@@ -137,22 +137,23 @@ class PlotArea(QFrame):
     # ------------------------------------------------------------ building
     def clear(self):
         self.glw.ci.clear()
-        self.rows = {}
+        self.glw2.ci.clear()
+        self.rows, self.rows2 = {}, {}
         self.glw.hide()
+        self.glw2.hide()
+        self.head.hide()
         self.placeholder.show()
 
-    def build(self, duration, rows):
-        """rows: list of (key, name, colour). Rebuilds the stack."""
-        self.glw.ci.clear()
-        self.rows = {}
-        self.duration = duration
+    def _build_into(self, glw, rows, duration):
+        glw.ci.clear()
+        out = {}
         first = None
         n = len(rows)
         for i, (key, name, color) in enumerate(rows):
-            lab = self.glw.ci.addLabel(f"<span style='color:{color}; font-weight:600'>{name}</span>", row=i, col=0,
-                                       justify="right")
-            p = self.glw.ci.addPlot(row=i, col=1)
-            tl = self.glw.ci.addLabel("", row=i, col=2, justify="left", color=theme.MUTED, size="9pt")
+            lab = glw.ci.addLabel(f"<span style='color:{color}; font-weight:600'>{name}</span>", row=i, col=0,
+                                  justify="right")
+            p = glw.ci.addPlot(row=i, col=1)
+            tl = glw.ci.addLabel("", row=i, col=2, justify="left", color=theme.MUTED, size="9pt")
             p.hideAxis("left")
             p.showAxis("bottom", i == n - 1)
             if i == n - 1:
@@ -167,16 +168,37 @@ class PlotArea(QFrame):
                 first = p
             else:
                 p.setXLink(first)
-            self.rows[key] = Row(key, name, color, p, lab, tl)
-        lay = self.glw.ci.layout
+            out[key] = Row(key, name, color, p, lab, tl)
+        lay = glw.ci.layout
         lay.setColumnFixedWidth(0, LABEL_W)
         lay.setColumnFixedWidth(2, TIME_W)
+        return out
+
+    def build(self, duration, rows, compare=None):
+        """rows: list of (key, name, colour). compare: (duration, rows, title_current, title_other) of an
+        earlier entry, drawn in a second column with the same plot window. Rebuilds the stack."""
+        self.duration = duration
+        self.rows = self._build_into(self.glw, rows, duration)
+        if compare:
+            self.duration2, rows2, t_cur, t_cmp = compare
+            self.rows2 = self._build_into(self.glw2, rows2, self.duration2)
+            self.head_cur.setText(t_cur)
+            self.head_cmp.setText(t_cmp)
+            self.head.show()
+            self.glw2.show()
+            first, first2 = next(iter(self.rows.values())).plot, next(iter(self.rows2.values())).plot
+            first2.setXLink(first)                       # pan and zoom together
+        else:
+            self.glw2.ci.clear()
+            self.rows2 = {}
+            self.glw2.hide()
+            self.head.hide()
         self.placeholder.hide()
         self.glw.show()
         self.set_window(self.start, self.length)
 
-    def set_trace(self, key, y, right_text="", empty_text=""):
-        r = self.rows.get(key)
+    def set_trace(self, key, y, right_text="", empty_text="", side=0):
+        r = (self.rows2 if side else self.rows).get(key)
         if r is None:
             return
         r.set(y, self.fs)
@@ -184,20 +206,31 @@ class PlotArea(QFrame):
         r.empty.setText(empty_text if y is None else "")
         r.empty.setPos(self.start + 0.1, 0)
 
-    def set_rpeaks(self, peaks):
-        self.rpeaks = np.asarray(peaks, int)
+    def set_rpeaks(self, peaks, side=0):
+        if side:
+            self.rpeaks2 = np.asarray(peaks, int)
+        else:
+            self.rpeaks = np.asarray(peaks, int)
         self._draw_rpeaks()
 
     def _draw_rpeaks(self):
-        on = self.a_rpeaks.isChecked() and len(self.rpeaks) > 0
-        t = self.rpeaks / self.fs
-        x = np.repeat(t, 2)
-        y = np.tile([-1.25, 1.25], len(t))
+        for rows, peaks in ((self.rows, self.rpeaks), (self.rows2, self.rpeaks2)):
+            on = self.a_rpeaks.isChecked() and len(peaks) > 0
+            t = peaks / self.fs
+            x = np.repeat(t, 2)
+            y = np.tile([-1.25, 1.25], len(t))
+            for r in rows.values():
+                if on:
+                    r.rlines.setData(x, y)
+                else:
+                    r.rlines.setData([], [])
+
+    def set_bounds(self, seconds):
+        self.bounds = list(seconds or [])
+        x = np.repeat(np.asarray(self.bounds, float), 2)
+        y = np.tile([-1.25, 1.25], len(self.bounds))
         for r in self.rows.values():
-            if on:
-                r.rlines.setData(x, y)
-            else:
-                r.rlines.setData([], [])
+            r.blines.setData(x, y)
 
     def refresh_options(self):
         self._draw_rpeaks()
@@ -210,7 +243,7 @@ class PlotArea(QFrame):
         end = min(self.start + self.length, max(self.duration, self.start + 0.5))
         p = next(iter(self.rows.values())).plot
         p.setXRange(self.start, end, padding=0)
-        for r in self.rows.values():
+        for r in list(self.rows.values()) + list(self.rows2.values()):
             r.empty.setPos(self.start + 0.1, 0)
 
     def _clicked(self, ev):

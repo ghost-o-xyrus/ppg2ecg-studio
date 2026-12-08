@@ -1,6 +1,7 @@
 # Copy this folder to models/<your_id>/ to add a model. Folders starting with "_" are ignored by the app.
-# Phase 1 loads any folder that has model.yaml + adapter.py; the automatic checks of
-# `python setup.py --add-model` (interface, speed, determinism, memory, paperwork) arrive in v0.4.
+# Add it with  setup.bat --add-model path\to\my_model : the manifest is checked, the folder copied to
+# models\<id>\, its packages and weights installed, and the automatic checks run (interface, rate and window,
+# determinism, speed, load and memory, sanity, paperwork, behaviour); a model any check refuses is not added.
 id: my_model
 name: My model
 family: GAN                     # GAN | diffusion | flow | transformer | CNN | classical | ...
@@ -18,5 +19,6 @@ weights:                        # files expected in weights/<id>/
   - file: my_model.onnx
     url: https://example.org/my_model.onnx
     sha256: null
+packages: []                   # extra Python packages, pinned: ["somepackage==1.2.3"]
 min_ram_gb: 1
 description: One or two sentences shown in the model's tooltip.

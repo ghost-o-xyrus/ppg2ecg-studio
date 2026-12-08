@@ -10,6 +10,8 @@ Installed by `setup.bat` into the private `.venv`; nothing below is copied into 
 | [SciPy](https://scipy.org/) | Filters, resampling, DCT | BSD-3-Clause |
 | [pandas](https://pandas.pydata.org/) | Reading CSV/TXT | BSD-3-Clause |
 | [PyYAML](https://pyyaml.org/) | Model manifests | MIT |
+| [Matplotlib](https://matplotlib.org/) (with [Pillow](https://python-pillow.org/)) | Exported plots (PNG, PDF) | Matplotlib licence (PSF-based); MIT-CMU |
+| [SQLite](https://sqlite.org/) (in Python) | Cache index | Public domain |
 | [PyTorch](https://pytorch.org/) (CPU build) | RDDM, PPGFlowECG; ONNX export at setup | BSD-3-Clause |
 | [ONNX Runtime](https://onnxruntime.ai/) (DirectML build) | CardioGAN, Chiu, CLEP-GAN, P2E-WGAN, Yalcin | MIT |
 | [ONNX](https://onnx.ai/) | Model files written at setup | Apache-2.0 |

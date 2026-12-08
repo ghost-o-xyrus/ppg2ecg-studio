@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,9 @@ class Prepared:
     embedded: dict = field(default_factory=dict)   # other signals in the same file: name -> (array, fs, t0)
     windows_shape: tuple | None = None
     x_in: np.ndarray | None = None    # the same signal at the file's own rate (what the models are given)
+    sha256: str = ""                  # of the input file (finds the same file in the cache)
+    segments: list | None = None      # rows kept as separate recordings: [(start, end)] in x_in samples
+    segments128: list | None = None   # the same at 128 Hz, in x samples
 
     @property
     def fs(self):
@@ -61,18 +65,39 @@ def _size_check(path, limit_mb):
                                             "version; for now, cut the file to 2 minutes.")
 
 
+def file_sha256(path) -> str:
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
 def from_array(x, fs, kind, *, path="", name="", fs_source="", column="", fmt="", t0=None, limit_s=config.MAX_SECONDS,
-               keep_first=False, embedded=None, notes=()):
-    """Shared tail of the intake for a signal already in memory (2-D = rows of windows)."""
+               keep_first=False, embedded=None, notes=(), separate=False, sha256=""):
+    """Shared tail of the intake for a signal already in memory (2-D = rows of windows; joined into one signal,
+    or with separate=True kept as separate recordings that no model looks across)."""
     notices = [Notice(TOAST, "File read", n[0].upper() + n[1:] + ".") for n in notes]
     x = np.asarray(x, float)
     wshape = None
+    segs = None
     if x.ndim == 2:
         wshape = x.shape
-        x, n = window_adjust.join_windows(x, fs)
-        if n:
-            notices.append(n)
-    x, n = window_adjust.fill_gaps(x, fs, config.GAP_FILL_S)
+        if separate and x.shape[0] > 1:
+            n_rows, L = x.shape
+            segs = [(i * L, (i + 1) * L) for i in range(n_rows)]
+            x = x.reshape(-1)
+            notices.append(Notice(TOAST, "Separate recordings",
+                                  f"The {n_rows} rows of {L / fs:.3g} s are processed as separate recordings: no "
+                                  "model looks across their boundaries, which are marked in the plots."))
+        else:
+            x, n = window_adjust.join_windows(x, fs)
+            if n:
+                notices.append(n)
+    x, n = window_adjust.fill_gaps(x, fs, config.GAP_FILL_S) if segs is None else (x, None)
     if n:
         notices.append(n)
     seconds = len(x) / fs
@@ -85,12 +110,21 @@ def from_array(x, fs, kind, *, path="", name="", fs_source="", column="", fmt=""
         cropped = seconds
         x = x[: int(round(limit_s * fs))]
         seconds = len(x) / fs
+        if segs:
+            segs = [(a, min(b, len(x))) for a, b in segs if a < len(x)]
         notices.append(Notice(TOAST, "First part used", f"The file is {cropped / 60:.1f} min long; its first "
                                                         f"{limit_s / 60:.0f} min are used."))
     bpm, n = fs_adjust.check_rate(x, fs, kind)
     if n:
         notices.append(n)
-    x128 = fs_adjust.to_work_rate(x, fs)
+    if segs:                                 # each recording resampled on its own: no filter crosses a boundary
+        parts = [fs_adjust.to_work_rate(x[a:b], fs) for a, b in segs]
+        x128 = np.concatenate(parts)
+        ends = np.cumsum([len(q) for q in parts])
+        segs128 = [(int(e - len(q)), int(e)) for e, q in zip(ends, parts)]
+    else:
+        x128 = fs_adjust.to_work_rate(x, fs)
+        segs128 = None
     x_in = x
     inverted = flipped = False
     if kind == "ppg":
@@ -103,11 +137,11 @@ def from_array(x, fs, kind, *, path="", name="", fs_source="", column="", fmt=""
     notices += ns
     return Prepared(kind, str(path), name or Path(path).name, x128, float(fs), fs_source, column, fmt, t0, len(x),
                     len(x128) / config.WORK_FS, np.asarray(peaks, int), bpm, inverted, flipped, cropped, notices,
-                    embedded or {}, wshape, x_in)
+                    embedded or {}, wshape, x_in, sha256, segs, segs128)
 
 
 def prepare(path, kind="ppg", settings=None, rate=None, column=None, limit_s=config.MAX_SECONDS,
-            limit_mb=config.MAX_MB, keep_first=False):
+            limit_mb=config.MAX_MB, keep_first=False, separate=False):
     _size_check(path, limit_mb)
     try:
         raw = read_any(path, kind, column)
@@ -120,14 +154,17 @@ def prepare(path, kind="ppg", settings=None, rate=None, column=None, limit_s=con
         raise IntakeError("Sampling rate not usable", f"{fs:g} Hz is not a usable sampling rate.")
     emb = {k: (v, fs, raw.t0) for k, v in raw.other_columns.items()}
     return from_array(raw.data, fs, kind, path=path, fs_source=src, column=raw.column, fmt=raw.fmt, t0=raw.t0,
-                      limit_s=limit_s, keep_first=keep_first, embedded=emb, notes=raw.notes)
+                      limit_s=limit_s, keep_first=keep_first, embedded=emb, notes=raw.notes, separate=separate,
+                      sha256=file_sha256(path))
 
 
 def prepare_embedded(prep: Prepared, name, kind="ecg", limit_s=config.MAX_SECONDS, keep_first=False):
     """A second signal found in the same file (e.g. lead II next to PLETH)."""
     x, fs, t0 = prep.embedded[name]
+    separate = prep.segments is not None and np.ndim(x) == 2 and np.shape(x) == tuple(prep.windows_shape or ())
     return from_array(x, fs, kind, path=prep.path, name=f"{prep.name} [{name}]", fs_source=prep.fs_source,
-                      column=name, fmt=prep.fmt, t0=t0, limit_s=limit_s, keep_first=keep_first)
+                      column=name, fmt=prep.fmt, t0=t0, limit_s=limit_s, keep_first=keep_first, separate=separate,
+                      sha256=prep.sha256)
 
 
 def align(ppg: Prepared, ecg: Prepared | None):
@@ -174,6 +211,27 @@ def model_input(ppg: Prepared, ecg: Prepared | None, x_aligned):
     i0 = int(round(start_s * ppg.fs_in))
     n = int(round(len(x_aligned) / config.WORK_FS * ppg.fs_in))
     return np.asarray(ppg.x_in[i0:i0 + n], float), float(ppg.fs_in)
+
+
+def model_segments(ppg: Prepared, ecg: Prepared | None, x_aligned):
+    """Separate recordings of the aligned PPG at the file's own rate, [(start, end)] in model_input samples;
+    None for one continuous recording."""
+    if not ppg.segments:
+        return None
+    _, fs = model_input(ppg, ecg, x_aligned)
+    i0 = int(round(max(_offset(ppg, ecg), 0) / config.WORK_FS * fs))
+    n = int(round(len(x_aligned) / config.WORK_FS * fs))
+    out = [(max(a - i0, 0), min(b - i0, n)) for a, b in ppg.segments if b > i0 and a - i0 < n]
+    return [(a, b) for a, b in out if b - a > 0] or None
+
+
+def segment_bounds_s(ppg: Prepared, ecg: Prepared | None, x_aligned):
+    """Boundaries between separate recordings, in seconds of the aligned signal (for the plots)."""
+    segs = model_segments(ppg, ecg, x_aligned)
+    if not segs:
+        return []
+    fs = ppg.fs_in
+    return [a / fs for a, _ in segs[1:]]
 
 
 def aligned_peaks(ppg: Prepared, x_aligned):

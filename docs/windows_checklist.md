@@ -1,4 +1,4 @@
-# Windows check for v0.2 (about 20 minutes, plus the downloads)
+# Windows check for v0.4 (about 35 minutes, plus the downloads)
 
 Use a BIDMC CSV (`bidmc_01_Signals.csv`) and any short file of your own.
 
@@ -17,3 +17,18 @@ Use a BIDMC CSV (`bidmc_01_Signals.csv`) and any short file of your own.
 | 11 | Drop a one-column CSV without a rate | Rate question; answer 125; next file from the same folder is not asked again |
 | 12 | `.venv\Scripts\python -m studio.cli <bidmc_01> --ecg same --full` | Template row: 1.21 / 0.988 / 0.920; CLEP-GAN row: 0.78 / 0.991 / 0.965 (heart-rate error, R-peak F1 dc, beat shape r) |
 | 13 | `setup.bat --list` | Nine models, flags, sizes, device and "10 s of PPG in" for each |
+| 14 | Drop `examples\bidmc_45_ppg_ecg_90s.npz`, Run all, then 💾 → option 1, choose a folder, Export | Side notification "Exported" with *Open folder*; a PNG of the plots (same window and rows as on screen) and a TXT with both tables |
+| 15 | 💾 → option 4 | One `.npz` per model with `ecg` and `fs` = 125; the TXT again |
+| 16 | Ctrl+S | The last export is written again into the same folder |
+| 17 | ✕ on the PPG card, then drop `bidmc_45_ppg_ecg_90s.npz` again | Pop-up "Saved results" → *Show the saved results*: all traces and the metrics at once, no run |
+| 18 | File → Recent | The entries run so far; picking one shows it |
+| 19 | Drop `examples\bidmc_16_ppg_windows_4s_125Hz.npy`, tick *Windows are separate recordings*, Run all | "30 separate recordings" on the card, orange lines every 4 s in the plots |
+| 20 | Settings → Clear cache | Confirmation, then the status bar shows "Cache: 0 B" |
+| 21 | ➕ in the Input panel | Warning with the minutes per hour of recording; *Choose folder and continue* → folder picker; orange *Large-file mode* banner, limits 2 h · 500 MB |
+| 22 | Drop `<data>\bidmc_01_Signals.csv` (8 min) | Status bar shows the estimate; the first 60 s run as a preview (PPG row: *preview 60 s*); then the strip with progress, time left and a red Abort; one progress bar per model |
+| 23 | Wait for the end | Side notification *Whole file reconstructed* with *Open folder*: one `…_whole_ecg_<model>.csv` per model (8 min, 125 Hz) and the TXT |
+| 24 | Drop it again, then Abort → *Abort* | *Aborted*; no partial files left in the folder |
+| 25 | ⇆ → pick an earlier entry | Two columns of plots, current on the left; the drawer has a third tab *Both entries*; ✕ closes it |
+| 26 | Settings → *Keep models ready after closing*, close the window | A tray icon "PPG2ECG Studio engine: N models ready"; starting the app again shows every dot green within about 2 s |
+| 27 | Tray icon → *Stop the engine* | The icon disappears; the next start loads the models again |
+| 28 | `setup.bat --add-model models\_example` (after giving it a real adapter) | The checks table; *Added* or *Refused* with the reason |

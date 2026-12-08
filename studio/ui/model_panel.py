@@ -88,6 +88,7 @@ class ModelPanel(QFrame):
     runAll = Signal()
     runOne = Signal(str)
     windowChanged = Signal(float, float)      # start, length (s)
+    selectionChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -149,7 +150,7 @@ class ModelPanel(QFrame):
         for s in specs:
             r = ModelRow(s)
             r.runClicked.connect(self.runOne.emit)
-            r.check.toggled.connect(lambda _=False: self.refresh())
+            r.check.toggled.connect(lambda _=False: (self.refresh(), self.selectionChanged.emit()))
             self.rows[s.id] = r
             self.list_lay.insertWidget(self.list_lay.count() - 1, r)
         self.refresh()
@@ -160,6 +161,10 @@ class ModelPanel(QFrame):
         self.foot.setText(("Not installed: " + ", ".join(missing) + ". Run setup.bat to add them.")
                           if missing else "")
         self.refresh()
+
+    def ticked(self):
+        """Ticked models whether or not they have loaded yet (for estimates)."""
+        return [i for i, r in self.rows.items() if r.check.isChecked() and r.status not in (MISSING, FAILED)]
 
     def selected(self):
         return [i for i, r in self.rows.items() if r.check.isChecked() and r.status == READY]

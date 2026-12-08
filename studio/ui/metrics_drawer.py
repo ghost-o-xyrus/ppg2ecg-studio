@@ -87,6 +87,21 @@ class MetricsDrawer(QFrame):
         self.err_stack.addWidget(msg)
         self.tabs.addTab(self.t_cmp, "Model comparison")
         self.tabs.addTab(self.err_stack, "Errors vs true ECG")
+        # third tab while comparing with an earlier entry: the two tables side by side
+        self.both = QWidget()
+        bl = QHBoxLayout(self.both)
+        bl.setContentsMargins(0, 4, 0, 0)
+        self.both_cols = []
+        for _ in range(2):
+            col = QVBoxLayout()
+            title = QLabel("")
+            title.setStyleSheet("font-weight: 600;")
+            title.setWordWrap(True)
+            tab = make_table()
+            col.addWidget(title)
+            col.addWidget(tab, 1)
+            bl.addLayout(col, 1)
+            self.both_cols.append((title, tab))
         lay.addWidget(self.tabs, 1)
         note = QLabel("Bold = best in the column. Errors use the Track 1 scorer (10-s windows, delay-corrected "
                       "R peaks). Hover a header for its meaning.")
@@ -124,6 +139,21 @@ class MetricsDrawer(QFrame):
 
     def toggle(self):
         self.close_drawer() if self.isVisible() else self.open_drawer()
+
+    def set_compare(self, current, other, title_cur, title_other, both_ecg):
+        """Show the 'Both entries' tab: Errors vs true ECG when both entries have one, else Model comparison."""
+        cols = scoring.ERRORS if both_ecg else scoring.COMPARISON
+        what = "Errors vs true ECG" if both_ecg else "Model comparison"
+        for (title, tab), res, name in zip(self.both_cols, (current, other), (title_cur, title_other)):
+            title.setText(f"{name} · {what}")
+            fill(tab, cols, [r for r in res if (r.vs_true is not None or not both_ecg)])
+        if self.tabs.indexOf(self.both) < 0:
+            self.tabs.addTab(self.both, "Both entries")
+
+    def clear_compare(self):
+        i = self.tabs.indexOf(self.both)
+        if i >= 0:
+            self.tabs.removeTab(i)
 
     def update_results(self, results, has_ecg, subtitle=""):
         self.sub.setText(subtitle)

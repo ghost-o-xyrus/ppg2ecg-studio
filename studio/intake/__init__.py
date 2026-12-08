@@ -1,7 +1,8 @@
 """Data intake: any PPG / ECG file -> one continuous 128 Hz signal (readers, fs_adjust, window_adjust, checks)."""
 from .notices import IntakeError, MODAL, NeedColumn, NeedRate, Notice, POPUP, TOAST, TooLong  # noqa: F401
 
-_PIPELINE = ("Prepared", "align", "aligned_peaks", "from_array", "model_input", "prepare", "prepare_embedded")
+_PIPELINE = ("Prepared", "align", "aligned_peaks", "file_sha256", "from_array", "model_input", "model_segments", "prepare",
+             "prepare_embedded", "segment_bounds_s")
 
 
 def __getattr__(name):

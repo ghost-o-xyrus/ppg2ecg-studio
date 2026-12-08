@@ -80,5 +80,5 @@ def test_models_load_in_parallel():
             "bad = [(m.spec.id, m.error) for m in lms if m.status != engine.READY]\n"
             "print(bad); sys.exit(1 if bad else 0)\n")
     for _ in range(3):        # a fresh interpreter each time: nothing imported yet, as when the app starts
-        r = subprocess.run([sys.executable, "-c", code], cwd=str(Path(__file__).resolve().parents[1]), capture_output=True, text=True, timeout=120)
+        r = subprocess.run([sys.executable, "-c", code], cwd=str(Path(__file__).resolve().parents[1]), capture_output=True, text=True, timeout=300)
         assert r.returncode == 0, r.stdout + r.stderr

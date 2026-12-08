@@ -60,33 +60,53 @@ def run_order(ids, specs):
     return sorted(ids, key=key)
 
 
-def reconstruct(lm: LoadedModel, ppg128, seed=0, src=None):
+def reconstruct(lm: LoadedModel, ppg128, seed=0, src=None, segments=None):
     """Whole signal in, whole reconstruction out at 128 Hz (bench.runner.run_record: the model's own windows,
     its preprocessing, overlap 0.5 with tapered stitching, or the stitching its authors require).
     src = (signal, rate) at the file's own rate (intake.model_input); the model is then fed from it, so it is
-    resampled once, straight to the model's rate, as in Track 1."""
+    resampled once, straight to the model's rate, as in Track 1.
+    segments = [(start, end)] in src samples: separate recordings, each reconstructed on its own and placed
+    end to end (intake.model_segments)."""
     from bench.record import Record
     from bench.runner import run_record
     x = np.asarray(ppg128, float)
     sx, sfs = (np.asarray(src[0], float), float(src[1])) if src is not None else (x, config.WORK_FS)
-    rec = Record("studio", "entry", sx, sfs, sx, sfs)   # ECG slot unused here
+    parts = [(0, len(sx))] if not segments else [(int(a), int(b)) for a, b in segments]
     if lm.spec.stochastic:
         np.random.seed(seed)
         if hasattr(lm.adapter, "seed"):             # RDDM, PPGFlowECG: torch.manual_seed(adapter.seed) per run
             lm.adapter.seed = int(seed)
+    # where each recording's output starts and ends at 128 Hz (rounded from the start; the last one ends with x)
+    edges = [int(round(a0 / sfs * config.WORK_FS)) for a0, _ in parts] + [len(x)]
+    preds, inf, nw = [], 0.0, 0
     with lm.lock:                                   # one run per model at a time
         t0 = time.perf_counter()
-        out = run_record(lm.adapter, rec, eval_fs=config.WORK_FS, overlap=config.STITCH_OVERLAP,
-                         rng=np.random.default_rng(seed))
+        for k, (a, b) in enumerate(parts):
+            seg = sx[a:b]
+            rec = Record("studio", "entry", seg, sfs, seg, sfs)   # ECG slot unused here
+            out = run_record(lm.adapter, rec, eval_fs=config.WORK_FS, overlap=config.STITCH_OVERLAP,
+                             rng=np.random.default_rng(seed))
+            want = max(0, edges[k + 1] - edges[k])
+            p = np.asarray(out.pred, float)[:want]
+            if 0 < len(p) < want:                   # a sample short after resampling: repeat the last value
+                p = np.pad(p, (0, want - len(p)), mode="edge")
+            preds.append(p)
+            inf += float(out.infer_seconds)
+            nw += int(out.n_windows)
         gen = time.perf_counter() - t0
-    pred = np.asarray(out.pred, float)
-    if len(pred) < len(x):                          # never shorter than the input
-        pred = np.pad(pred, (0, len(x) - len(pred)))
-    return pred[: len(x)], gen, float(out.infer_seconds), int(out.n_windows)
+    pred = np.concatenate(preds) if preds else np.zeros(0)
+    if 0 < len(pred) < len(x):                      # never shorter than the input
+        pred = np.pad(pred, (0, len(x) - len(pred)), mode="edge")
+    return pred[: len(x)], gen, inf, nw
 
 
-def run_model(lm: LoadedModel, ppg128, ppg_peaks, ecg128=None, seed=0, src=None) -> Result:
-    pred, gen, inf, nw = reconstruct(lm, ppg128, seed, src)
+def run_model(lm: LoadedModel, ppg128, ppg_peaks, ecg128=None, seed=0, src=None, segments=None) -> Result:
+    pred, gen, inf, nw = reconstruct(lm, ppg128, seed, src, segments)
+    label = getattr(lm.adapter, "device_label", None)
+    if label and label != lm.device:                # an ONNX model fell back from the GPU during this run
+        lm.device = label
+        lm.info["device"] = label
+        lm.info["fell_back"] = True
     r = Result(lm.spec.id, lm.spec.name, pred, gen, inf, nw, lm.device,
                seed=seed if lm.spec.stochastic else None)
     r.vs_ppg = scoring.score_vs_ppg(pred, ppg_peaks)

@@ -68,7 +68,8 @@ def main(argv=None):
         print(f"wrote {path}")
 
     with tempfile.TemporaryDirectory() as tmp:
-        w = MainWindow(config.Settings(Path(tmp) / "settings.json"))
+        from studio.cache import Cache
+        w = MainWindow(config.Settings(Path(tmp) / "settings.json"), cache=Cache(Path(tmp) / "cache"))
         w.resize(1420, 900)
         w.show()
         wait(lambda: len(w.models) == len(w.specs))

@@ -156,10 +156,16 @@ class DropZone(QFrame):
         b.setCursor(Qt.PointingHandCursor)
         b.clicked.connect(self.browse)
         row.addWidget(b)
-        rules = QLabel(f"CSV, TXT, NPY or NPZ · {config.MIN_SECONDS:.0f} s to {config.MAX_SECONDS / 60:.0f} min · "
-                       f"up to {config.MAX_MB:.0f} MB")
+        self.rules = rules = QLabel()
         rules.setObjectName("small")
         rules.setAlignment(Qt.AlignCenter)
+        self.banner = QLabel("Large-file mode")
+        self.banner.setAlignment(Qt.AlignCenter)
+        self.banner.setStyleSheet(f"background: {theme.ORANGE}; color: white; font-weight: 600; border-radius: 6px;"
+                                  " padding: 3px 10px;")
+        self.banner.hide()
+        lay.addWidget(self.banner, 0, Qt.AlignHCenter)
+        self.set_large(False)
         lay.addWidget(icon)
         lay.addLayout(row)
         lay.addWidget(rules)
@@ -169,6 +175,15 @@ class DropZone(QFrame):
             hint.setAlignment(Qt.AlignCenter)
             hint.setWordWrap(True)
             lay.addWidget(hint)
+
+    def set_large(self, on):
+        """Large-file mode: orange banner and the larger limits (2 h, 500 MB)."""
+        self.banner.setVisible(bool(on))
+        if on:
+            self.rules.setText("CSV, TXT, NPY or NPZ · up to 2 h · up to 500 MB")
+        else:
+            self.rules.setText(f"CSV, TXT, NPY or NPZ · {config.MIN_SECONDS:.0f} s to {config.MAX_SECONDS / 60:.0f} "
+                               f"min · up to {config.MAX_MB:.0f} MB")
 
     def browse(self):
         what = "PPG" if self.kind == "ppg" else "true ECG"
@@ -224,6 +239,7 @@ def fmt_duration(s):
 class FileCard(QFrame):
     removed = Signal()
     fileChosen = Signal(str)
+    separateChanged = Signal(bool)
 
     def __init__(self, kind, parent=None):
         super().__init__(parent)
@@ -248,9 +264,15 @@ class FileCard(QFrame):
         self.spark = Sparkline(theme.PPG if kind == "ppg" else theme.INK)
         hint = QLabel("Drop another file here to replace it.")
         hint.setObjectName("small")
+        self.separate = QCheckBox("Windows are separate recordings")
+        self.separate.setToolTip("Process each row of the file on its own instead of joining the rows into one "
+                                 "signal: no model looks across their boundaries.")
+        self.separate.toggled.connect(self.separateChanged.emit)
+        self.separate.hide()
         lay.addLayout(top)
         lay.addWidget(self.facts)
         lay.addWidget(self.spark)
+        lay.addWidget(self.separate)
         lay.addWidget(hint)
 
     def show_prepared(self, prep):
@@ -262,7 +284,8 @@ class FileCard(QFrame):
         if prep.column and prep.column != "array" and not prep.column.startswith("column "):
             parts.append(f"column '{prep.column}'")
         if prep.windows_shape:
-            parts.append(f"{prep.windows_shape[0]} windows joined")
+            n = prep.windows_shape[0]
+            parts.append(f"{n} separate recordings" if prep.segments else f"{n} windows joined")
         if prep.flipped:
             parts.append("flipped upright")
         if prep.cropped_from:
@@ -271,6 +294,11 @@ class FileCard(QFrame):
         y = -prep.x if prep.inverted else prep.x
         self.spark.set_data(y, prep.fs)
         self.setToolTip(prep.path)
+        rows = bool(prep.windows_shape and prep.windows_shape[0] > 1 and prep.kind == "ppg")
+        self.separate.blockSignals(True)
+        self.separate.setChecked(bool(prep.segments))
+        self.separate.blockSignals(False)
+        self.separate.setVisible(rows)
 
     def dragEnterEvent(self, e):
         if _local_file(e):
@@ -331,7 +359,7 @@ class Spinner(QWidget):
 class Toast(QFrame):
     closed = Signal(object)
 
-    def __init__(self, title, text, parent=None, seconds=8):
+    def __init__(self, title, text, parent=None, seconds=8, action=None):
         super().__init__(parent)
         self.title = title
         self.setObjectName("toast")
@@ -345,6 +373,12 @@ class Toast(QFrame):
         b.setWordWrap(True)
         col.addWidget(t)
         col.addWidget(b)
+        self.action = None
+        if action:                                   # (label, callback), e.g. ("Open folder", ...)
+            self.action = QPushButton(action[0])
+            self.action.setObjectName("link")
+            self.action.clicked.connect(lambda: (action[1](), self.close_now()))
+            col.addWidget(self.action, 0, Qt.AlignLeft)
         x = QToolButton(text="✕")
         x.clicked.connect(self.close_now)
         lay.addLayout(col, 1)
@@ -378,10 +412,10 @@ class ToastHost(QObject):
         self.toasts: list = []
         host.installEventFilter(self)
 
-    def show(self, title, text, seconds=8):
+    def show(self, title, text, seconds=8, action=None):
         for old in [t for t in self.toasts if t.title == title]:   # the same notice again replaces the old one
             old.close_now()
-        t = Toast(title, text, self.host, seconds)
+        t = Toast(title, text, self.host, seconds, action)
         t.closed.connect(self._remove)
         self.toasts.append(t)
         t.show()

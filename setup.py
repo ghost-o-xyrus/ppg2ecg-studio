@@ -334,6 +334,7 @@ def install(spec, offline=None, capnobase=None, force=False):
 
 # ---------------------------------------------------------------- self-test and speed
 GPU_TOL = 1e-3          # max |GPU - CPU| output accepted before a model is kept on the CPU
+GPU_GAIN = 0.85         # the GPU is kept only if it takes at most 85 % of the CPU's time (timings vary run to run)
 
 
 def _timed(lm, ppg, peaks):
@@ -369,9 +370,9 @@ def _pick_device(s, ppg, peaks, setting):
     if diff > GPU_TOL:
         onnx_run.remember(s.id, "cpu")
         return cpu, rc, f"GPU output differs by {diff:.1e}; CPU"
-    if rg.gen_s > rc.gen_s:
+    if rg.gen_s > GPU_GAIN * rc.gen_s:
         onnx_run.remember(s.id, "cpu")
-        return cpu, rc, f"CPU faster than GPU ({rc.gen_s:.3f} s vs {rg.gen_s:.3f} s)"
+        return cpu, rc, f"GPU not clearly faster ({rg.gen_s:.3f} s vs CPU {rc.gen_s:.3f} s)"
     onnx_run.remember(s.id, "gpu")
     return gpu, rg, f"GPU {rg.gen_s:.3f} s vs CPU {rc.gen_s:.3f} s, max diff {diff:.0e}"
 
@@ -423,6 +424,106 @@ def list_models():
         say(f"  {s.id:<12} {s.name:<14} {flag:<14} {'yes' if s.installed else 'no':<10} "
             f"{_size(s.weights_dir) / 1e6:>5.0f} MB  {sp.get('device', '-') if s.installed else '-':<15} "
             f"{(f'{rt * 10:.3f} s') if rt and s.installed else '-':>14}")
+
+
+# ---------------------------------------------------------------- adding a model
+def _check_table(rows):
+    mark = {"ok": "ok     ", "warning": "WARNING", "refused": "REFUSED"}
+    w = max(len(r["check"]) for r in rows)
+    for r in rows:
+        say(f"  {r['check']:<{w}}  {mark.get(r['verdict'], r['verdict']):<7}  {r['detail']}")
+        if r["verdict"] != "ok":
+            say(f"  {'':<{w}}           requirement: {r['requirement']}")
+
+
+def add_model(folder, offline=None, force=False):
+    """--add-model FOLDER: validate the manifest, copy the folder to models/<id>/, install its pinned packages
+    and weights, run the automatic checks (studio.engine.checks) and keep the model only if none refuses it."""
+    from studio.engine import checks, registry
+    src = Path(folder).resolve()
+    say(f"Adding the model in {src}")
+    if not (src / "model.yaml").exists() or not (src / "adapter.py").exists():
+        say("  Refused: the folder needs model.yaml and adapter.py (copy models\\_example to start).")
+        return 1
+    try:
+        spec = registry.read_spec(src)
+    except Exception as e:  # noqa: BLE001
+        say(f"  Refused: model.yaml cannot be read: {e}")
+        return 1
+    builtin = set(config.SETUP_FLAGS) | {"template"}
+    dest = config.MODELS_DIR / spec.id
+    if spec.id.startswith(("_", ".")) or not spec.id.replace("_", "").isalnum():
+        say(f"  Refused: id '{spec.id}' must be letters, digits and underscores, not starting with '_'.")
+        return 1
+    if spec.id in builtin and dest.resolve() != src:
+        say(f"  Refused: '{spec.id}' is the id of a built-in method; choose another id.")
+        return 1
+    if dest.exists() and dest.resolve() != src and not force:
+        say(f"  Refused: models\\{spec.id} exists already. Add --force to replace it.")
+        return 1
+    rows = checks.manifest_checks(spec)
+    if any(r["verdict"] == "refused" for r in rows):
+        _check_table(rows)
+        say("\nRefused: fix the manifest and try again.")
+        return 1
+    copied = dest.resolve() != src
+    if copied:
+        shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    spec = registry.read_spec(dest)
+
+    def undo():
+        if copied:
+            shutil.rmtree(dest, ignore_errors=True)
+        shutil.rmtree(spec.weights_dir, ignore_errors=True)
+
+    packages = [str(p) for p in spec.raw.get("packages") or []]
+    unpinned = [p for p in packages if "==" not in p]
+    if unpinned:
+        undo()
+        say(f"  Refused: packages must be pinned (name==version): {', '.join(unpinned)}")
+        return 1
+    if packages:
+        say(f"  installing {', '.join(packages)} ...")
+        uv = _uv()
+        cmd = [uv, "pip", "install", "--python", sys.executable, *packages] if uv else \
+            [sys.executable, "-m", "pip", "install", *packages]
+        if subprocess.run(cmd).returncode != 0:
+            undo()
+            say("  Refused: its packages could not be installed.")
+            return 1
+    if spec.weights and not install(spec, offline, force=True):
+        undo()
+        say("  Refused: its weights could not be installed (see above).")
+        return 1
+    say("  running the checks (interface, determinism, speed, memory, sanity, behaviour) ...")
+    p = subprocess.run([sys.executable, "-m", "studio.engine.checks", spec.id], cwd=str(ROOT), capture_output=True,
+                       text=True, env=dict(os.environ, TQDM_DISABLE="1"))
+    line = next((ln for ln in p.stdout.splitlines() if ln.startswith("CHECKS-JSON ")), None)
+    if line is None:
+        undo()
+        say("  Refused: the checks did not finish:\n" + (p.stderr or p.stdout)[-1500:])
+        return 1
+    rows += [r for r in json.loads(line[len("CHECKS-JSON "):]) if r["check"] not in {x["check"] for x in rows}]
+    _check_table(rows)
+    if any(r["verdict"] == "refused" for r in rows):
+        undo()
+        say(f"\nRefused: {spec.name} was not added.")
+        return 1
+    speed = next((r for r in rows if r["check"] == "Speed"), None)
+    if speed and "in " in speed["detail"]:
+        try:
+            rt = float(speed["detail"].split(" in ")[1].split(" s")[0]) / 10
+            old = json.loads(SPEED_FILE.read_text()) if SPEED_FILE.exists() else {}
+            old[spec.id] = dict(rt_factor=rt, device="CPU")
+            config.WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+            SPEED_FILE.write_text(json.dumps(old, indent=1))
+        except (ValueError, IndexError, OSError):
+            pass
+    warns = sum(r["verdict"] == "warning" for r in rows)
+    say(f"\nAdded {spec.name}" + (f" ({warns} warning{'s' if warns != 1 else ''})" if warns else "")
+        + ". It appears in the app's model list the next time the app starts.")
+    return 0
 
 
 # ---------------------------------------------------------------- shortcuts
@@ -486,9 +587,7 @@ def main(argv=None):
         say(f"Removed {s.name}.")
         return 0
     if a.add_model:
-        say("--add-model (with its automatic checks) arrives in a later version. For now, copy the folder to "
-            "models\\<id>\\ (see models\\_example) and put its weights in weights\\<id>\\.")
-        return 1
+        return add_model(a.add_model, offline=a.offline, force=a.force)
 
     wanted = [mid for flag, mid in FLAGS.items() if a.all or getattr(a, flag)]
     if a.capnobase and "zhu_dct" not in wanted:

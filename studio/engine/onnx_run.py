@@ -6,6 +6,7 @@ remembers that choice per model in weights/device.json, so the next start goes s
 """
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -128,6 +129,38 @@ def freeze(modules):
         m.eval()
 
 
+class _Quiet:
+    """Silence the process-level stdout and stderr: torch's C++ exporter prints the whole graph when an operator
+    is missing at the first opset tried (expected for Chiu's STN). The exception still says what failed."""
+
+    def __enter__(self):
+        import os
+        import sys
+        import tempfile
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self.tmp = tempfile.TemporaryFile()
+        self.saved = [(fd, os.dup(fd)) for fd in (1, 2)]
+        for fd, _ in self.saved:
+            os.dup2(self.tmp.fileno(), fd)
+        return self
+
+    def __exit__(self, *exc):
+        import ctypes
+        import os
+        import sys
+        for lib in ("ucrtbase", "msvcrt") if sys.platform == "win32" else ("c",):   # C stdio buffers
+            try:
+                ctypes.CDLL(lib if sys.platform == "win32" else None).fflush(None)
+            except Exception:  # noqa: BLE001
+                pass
+        for fd, keep in self.saved:
+            os.dup2(keep, fd)
+            os.close(keep)
+        self.tmp.close()
+        return False
+
+
 def export_torch(forward, window_len: int, path, n_check: int = 8, seed: int = 0):
     """Export forward(x: (N, L) float32 tensor) -> tensor to ONNX with a dynamic batch axis.
     -> (max |onnx - torch| on random windows in [-1, 1], the test windows)."""
@@ -147,9 +180,10 @@ def export_torch(forward, window_len: int, path, n_check: int = 8, seed: int = 0
         ref = w(torch.from_numpy(x)).reshape(n_check, -1).numpy()[:, :window_len]
         for opset in (OPSET, 20):          # 20 only when an operator needs it (affine_grid in Chiu's STN)
             try:
-                torch.onnx.export(w, (torch.from_numpy(x[:2]),), str(path), input_names=["ppg"],
-                                  output_names=["ecg"], dynamic_axes={"ppg": {0: "n"}, "ecg": {0: "n"}},
-                                  opset_version=opset, dynamo=False)
+                with _Quiet() if opset == OPSET else contextlib.nullcontext():
+                    torch.onnx.export(w, (torch.from_numpy(x[:2]),), str(path), input_names=["ppg"],
+                                      output_names=["ecg"], dynamic_axes={"ppg": {0: "n"}, "ecg": {0: "n"}},
+                                      opset_version=opset, dynamo=False)
                 break
             except Exception as e:  # noqa: BLE001
                 if opset == 20 or "opset" not in str(e):

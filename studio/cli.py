@@ -18,15 +18,7 @@ from . import config, engine, intake, scoring
 
 
 def table(columns, results, title):
-    names = [r.model_name for r in results]
-    w0 = max(len("model"), *(len(n) for n in names))
-    rows = [r.row(columns) for r in results]
-    cells = [[scoring.fmt(v, c) for v, c in zip(row, columns)] for row in rows]
-    widths = [max(len(c.label), *(len(x[i]) for x in cells)) for i, c in enumerate(columns)]
-    lines = [title, "  ".join(["model".ljust(w0)] + [c.label.rjust(w) for c, w in zip(columns, widths)])]
-    for n, x in zip(names, cells):
-        lines.append("  ".join([n.ljust(w0)] + [v.rjust(w) for v, w in zip(x, widths)]))
-    return "\n".join(lines)
+    return scoring.text_table(columns, results, title)
 
 
 def main(argv=None):

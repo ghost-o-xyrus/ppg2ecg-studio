@@ -162,3 +162,16 @@ def fmt(value, col: Column) -> str:
     if col.digits == 0:
         return f"{value:.0f}"
     return f"{value:.{col.digits}f}"
+
+
+def text_table(columns, results, title):
+    """Plain-text table, one row per model (command line, TXT export)."""
+    names = [r.model_name for r in results]
+    w0 = max(len("model"), *(len(n) for n in names)) if names else len("model")
+    cells = [[fmt(v, c) for v, c in zip(r.row(columns), columns)] for r in results]
+    widths = [max(len(c.label), *(len(x[i]) for x in cells)) if cells else len(c.label)
+              for i, c in enumerate(columns)]
+    lines = [title, "  ".join(["model".ljust(w0)] + [c.label.rjust(w) for c, w in zip(columns, widths)])]
+    for n, x in zip(names, cells):
+        lines.append("  ".join([n.ljust(w0)] + [v.rjust(w) for v, w in zip(x, widths)]))
+    return "\n".join(lines)

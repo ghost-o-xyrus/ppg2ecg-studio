@@ -11,7 +11,7 @@ add the true ECG and it also measures how close each one comes.
 
 1. [Set up](#1-set-up)
 2. [Run](#2-run)
-3. [What works in version 0.2](#3-what-works-in-version-02)
+3. [What works in version 0.4](#3-what-works-in-version-04)
 4. [Example recordings](#4-example-recordings)
 
 Reference: [What the app does with your file](#what-the-app-does-with-your-file) ·
@@ -107,15 +107,21 @@ loading.
    laptop above, most of it RDDM.
 4. The metrics drawer opens: *Model comparison* and *Errors vs true ECG*, best values in bold.
 5. Change *Show [10] s from [0] s* to look at other parts; scroll to zoom, drag to pan, double-click to reset.
+6. Press 💾 (or *File → Save as / Export…*) and choose what to write: the plots as PNG or PDF with the
+   measurements as TXT, one PDF with both, or every reconstruction as a file in the input's own format.
+
+The run is saved by itself. Drop the same file again and the app offers *Show the saved results*;
+*File → Recent* lists the last 10 entries.
 
 To try a PPG and a true ECG from separate files, drop `examples\bidmc_13_ppg_2min.csv` on the *PPG signal*
 tab and `examples\bidmc_13_ecg_2min.csv` on the *True ECG* tab; they are aligned by their time columns.
 
-## 3. What works in version 0.2
+## 3. What works in version 0.4
 
 **Input files**
 
-- CSV, TXT, NPY and NPZ, from 10 s to 2 min (longer files: the first 2 minutes are used), up to 20 MB.
+- CSV, TXT, NPY and NPZ, from 10 s to 2 min (longer files: the first 2 minutes are used), up to 20 MB; in
+  large-file mode up to 2 h and 500 MB (below).
 - Any sampling rate, found from a time column (seconds or milliseconds), a `# fs=125` comment, an `fs` array
   in an NPZ, `_125Hz` in the file name, the rate remembered for that folder, or a question to you.
 - The signal column is chosen by name (`ppg`, `pleth`, `bvp`; `ecg`, `ii`); with several unnamed columns the
@@ -164,6 +170,76 @@ tab and `examples\bidmc_13_ecg_2min.csv` on the *True ECG* tab; they are aligned
 
 ![Metrics drawer, Errors vs true ECG](docs/screenshots/metrics.png)
 
+**Export** (💾, *File → Save as / Export…*, Ctrl+Shift+S; available once a model has run)
+
+| Option | What is written |
+|---|---|
+| 1. Plots as PNG + measurements as TXT | One PNG of the plots as shown (window, rows, display options) at 200 dpi; one TXT file |
+| 2. Plots as PDF + measurements as TXT | The same plots as a vector PDF; one TXT file |
+| 3. One PDF with plots and measurements | Plots on the first page, both tables after |
+| 4. Reconstructed ECG files + measurements as TXT | One file per model, the whole input length, in the input's own format (CSV/TXT with `time_s` and `ecg` columns, NPY, NPZ with `ecg` and `fs`), at the input's sampling rate or 128 Hz |
+
+The dialog has a folder picker and a file-name prefix (the PPG file's name plus the date). The TXT file holds
+a header (app version, date, input files with their SHA-256, rates, durations, device, model versions, seeds),
+the *Model comparison* table, the *Errors vs true ECG* table (or the note that no true ECG was given), what each
+column means, and the warnings shown for the entry. **Save** (Ctrl+S) repeats the last export into the last
+folder. A side notification lists the files, with an *Open folder* button.
+
+**Cache of every run**
+
+- Every run is saved in `%LOCALAPPDATA%\PPG2ECG Studio\cache`: a small SQLite index and one `.npz` file per
+  entry with the converted inputs, every reconstruction and the measurements. Running more models on the same
+  inputs adds them to the same entry.
+- Dropping a file that was run before (same SHA-256, same length and layout) offers *Show the saved results*
+  (instant) or *Run again*; results saved with an older model version are marked.
+- *File → Recent* reopens any of the last 10 entries. The cache is capped at 2 GB, oldest entries first;
+  *Settings → Clear cache* empties it. The status bar shows its size.
+
+**Rows of windows**
+
+- A 2-D file (rows of windows) is joined into one signal. Tick *Windows are separate recordings* on its file
+  card to process each row on its own instead: every model reconstructs each row separately, so nothing looks
+  across a boundary, and the boundaries are drawn as orange lines. Exported NPY reconstructions keep the rows.
+  The choice is remembered for that file.
+
+**Large files** (➕ in the Input panel)
+
+1. ➕ opens a warning with the time the ticked models need per hour of recording on this computer (from the
+   speeds measured at setup) and asks for the folder the results go to. The drop zone then shows an orange
+   *Large-file mode* banner and the larger limits (2 h, 500 MB).
+2. When a long file is dropped, the status bar shows the estimate for it: its length × each ticked model's
+   real-time factor; unticking RDDM and PPGFlowECG shortens it visibly.
+3. **Preview:** the first 60 s go through the normal pipeline (conversion, all ticked models, metrics, plots,
+   labelled *preview*).
+4. **Whole file:** then, by itself, the engine reconstructs the whole file in 5-min parts that overlap by one
+   model window, so the joined output has no seams; each part is written to disk as it finishes, so memory stays
+   low. The result is export option 4 (one file per model, in the input's own format, plus a TXT file); its
+   measurements are length-weighted means over the parts.
+5. **While it runs:** a strip above the panels shows overall progress, *about N min left* (re-estimated from
+   the real speed), and a red **Abort** button; each model row has its own progress bar. The app stays usable,
+   but no other run can start, and Windows is asked not to sleep.
+6. **Abort** asks *Abort this file? All progress on it will be lost.* and deletes the partial files.
+7. **Done:** a side notification with an *Open folder* button.
+
+For models whose windows only see the signal inside each window (template, Zhu DCT, CLEP-GAN, CardioGAN, P2E-WGAN,
+Yalcin), the parts give the same reconstruction as one whole-file run. Chiu scales the PPG over its whole input
+and RDDM and PPGFlowECG draw new random samples per part, so their large-file output differs slightly from a
+run on the whole file at once (Chiu on BIDMC 01: R-peak F1 0.970 against 0.977).
+
+**Compare with an earlier entry** (⇆)
+
+- ⇆ lists earlier entries from the cache (name, date, length, models run). Picking one splits the plot area into
+  two columns, the current entry on the left and the earlier one on the right, with the same rows and plot
+  window; zoom and pan move both. The metrics drawer gains a third tab, *Both entries*, with the two tables side
+  by side. ✕ (or ⇆ again) closes the comparison.
+
+**Keep models ready** (*Settings*)
+
+- *Keep models ready after closing* leaves the engine running in the system tray when the window closes, with
+  the models loaded (about 3–4 GB of RAM with all nine). Every later start connects to it, so all models are ready
+  at once. Its tray icon shows how many models are ready, opens the app, and stops the engine to free the memory.
+- *Start the engine with Windows* puts it in the Startup folder. Both are off by default.
+
 **Notifications**
 
 | Situation | What you see |
@@ -175,19 +251,25 @@ tab and `examples\bidmc_13_ecg_2min.csv` on the *True ECG* tab; they are aligned
 | Sampling rate implies a heart rate outside 36–210 bpm | Side notification with the implied rate |
 | PPG upside down | Flipped automatically, side notification |
 | Windows joined, gaps filled, clipped samples, true ECG upside down, aligned by time stamps, no true ECG | Side notification |
+| Run all while some models are still loading | Side notification naming the models that did not run |
+| A model fails on the GPU during a run | It reruns on the CPU, stays there, and a side notification says so |
+| The same file was run before | Pop-up: *Show the saved results* or *Run again* |
+| Export finished | Side notification with an *Open folder* button |
+| Large-file mode switched on | Central warning with the time per hour of recording, then a folder picker |
+| A large file finished, or was aborted | Side notification (with *Open folder* when it finished) |
 
 Any conversion that takes longer than 0.3 s shows a spinner: *Adjusting data to preferred format…*
 
 **Also included**
 
 - A [command line](#command-line) with the same intake, models and scorer.
-- `setup.bat` flags to install, list, remove and re-check models, and to choose the device ([flags](#setup-flags)).
+- `setup.bat` flags to install, list, remove and re-check models, to choose the device, and to add a new model
+  after automatic checks ([flags](#setup-flags), [adding a model](#adding-a-model)).
 - Tests, including a check that the app reproduces the Track 1 numbers of all nine methods on BIDMC
   ([details](#check-that-the-numbers-match-track-1)).
 
-**Not yet:** export (PNG, PDF, TXT, reconstructed ECG files), a cache of earlier runs, files longer than
-2 minutes, comparing two runs, and checks for adding new models. These follow in versions 0.3 and 0.4
-([Roadmap](#roadmap)).
+Every part of the design document is in this version. Comparing more than two entries at once, and drawing
+several random samples of RDDM and PPGFlowECG, are possible later additions.
 
 ## 4. Example recordings
 
@@ -319,19 +401,39 @@ the whole-record values above, as they should.
 | `--remove ID` | Uninstall a model and free its space |
 | `--check` | Re-run the self-test and speed measurement and choose each ONNX model's device again (after a driver or hardware change) |
 | `--device auto\|gpu\|cpu` | Override the automatic device choice for the ONNX models |
-| `--force` | Reinstall, or install although disk space or RAM look short |
+| `--force` | Reinstall, or install although disk space or RAM look short; with `--add-model`, replace a model folder of the same id |
+| `--add-model FOLDER` | Check a new model and add it (see [Adding a model](#adding-a-model)) |
 | `--shortcut` / `--no-shortcut` | Create the shortcuts / skip them |
 
 ## Adding a model
 
-A model is a folder `models/<id>/` with `model.yaml` (manifest: name, family, sampling rate, window length,
-overlap, stochastic, runtime, weight files with URLs and SHA-256, optionally the authors' repository and
-commit, the files that mean "installed", citation, licence) and `adapter.py` with `build(ctx)` returning an
-adapter that has `load()` and `infer(windows)`: the interface every built-in method uses
-(`bench/models/base.py`). An optional `setup(ctx, say)` in `adapter.py` runs once after the files are
-downloaded (the built-in models use it to export ONNX and to trim checkpoints). Copy `models/_example/` to
-start; weight files go in `weights/<id>/`. Any such folder is picked up at start; `setup.py --add-model`
-with its automatic checks (interface, speed, determinism, memory, citation and licence) arrives in v0.4.
+A model is a folder with `model.yaml` (manifest: id, name, family, sampling rate, window length, overlap,
+stochastic, runtime, weight files with URLs and SHA-256, optionally the authors' repository and commit, the files
+that mean "installed", extra Python packages pinned as `name==version`, citation, licence) and `adapter.py` with
+`build(ctx)` returning an adapter that has `load()` and `infer(windows)`: the interface every built-in method
+uses (`bench/models/base.py`). An optional `setup(ctx, say)` in `adapter.py` runs once after the files are
+downloaded (the built-in models use it to export ONNX and to trim checkpoints). Copy `models/_example/` to start.
+
+```bat
+setup.bat --add-model C:\path\to\my_model
+```
+
+checks the manifest, copies the folder to `models\<id>\`, installs its packages and weights, and runs these checks
+in a separate process; the model is added only if none refuses it:
+
+| Check | Requirement | If it fails |
+|---|---|---|
+| Interface | Takes float32 windows [N, L] at its rate and window length; returns the same shape, all values finite | Refused |
+| Rate and window | Native rate 25–500 Hz; window 1–30 s | Refused |
+| Determinism | The same input twice gives the same output, or the model declares itself stochastic and accepts a seed | Refused |
+| Speed | Real-time factor ≤ 1.0 on this computer (10 s of PPG in ≤ 10 s); warning above 0.5 | Refused above 1.0 |
+| Load and memory | Loads in ≤ 20 s using ≤ 3 GB of RAM | Warning; refused above 60 s or 6 GB |
+| Sanity | On a built-in 30-s synthetic PPG, R peaks on at least half the beats | Warning only |
+| Paperwork | Citation and licence filled in | Refused |
+| Behaviour | No network access and no file writes outside its own folders while it runs (watched with a Python audit hook) | Refused |
+
+A model that is added is scored, plotted, cached and exported exactly like the built-in nine, and its measured
+speed is used for the run order and the large-file estimates.
 
 ## Repository layout
 
@@ -341,11 +443,16 @@ studio/
   app.py            start the window (python -m studio)
   cli.py            command-line run
   config.py         limits, rates, paths, per-user settings (%LOCALAPPDATA%\PPG2ECG Studio)
+  display.py        trace processing shared by the window and the exports
   intake/           readers.py, fs_adjust.py, window_adjust.py, checks.py, pipeline.py
-  engine/           model registry, engine process (process.py), device probe, ONNX Runtime and export
-                    (onnx_run.py), our four trained models through ONNX (trained.py), reconstruction
+  engine/           model registry, engine process (process.py), resident tray engine (resident.py), device
+                    probe, ONNX Runtime and export (onnx_run.py), our four trained models through ONNX
+                    (trained.py), checks for new models (checks.py), reconstruction
+  large.py          large-file mode: 5-min parts, written to disk as they finish
   scoring/          Track 1 scorer (bench.metrics) + PPG-referenced measures
-  ui/               main window, input and model panels, plots, metrics drawer, notifications
+  cache/            SQLite index + one npz per entry (%LOCALAPPDATA%\PPG2ECG Studio\cache)
+  export/           the four export options: PNG, PDF, TXT and reconstruction writers
+  ui/               main window, input and model panels, plots, metrics drawer, export dialog, notifications
 bench/              trimmed copy of the thesis benchmark: dsp, metrics, runner, record, the adapters of the
                     nine methods, BIDMC / CapnoBase readers, beat pairing (kept identical so scores match Track 1)
 models/             template/ zhu_dct/ chiu2020/ clep_gan/ p2e_wgan/ yalcin2026/ cardiogan/ rddm/ ppgflowecg/
@@ -358,7 +465,8 @@ tools/              fit_baselines.py (Zhu DCT and template delay from CapnoBase)
                     convert_cardiogan.py (TF2 -> ONNX, run by setup in a temporary environment),
                     make_screenshots.py (the README images, from a synthetic recording)
 docs/               windows_checklist.md (manual check), screenshots/
-tests/              intake, engine, engine process, model interfaces, window, Track 1 reproduction
+tests/              intake, engine, engine process, model interfaces, cache, export, examples, large files,
+                    resident engine, --add-model checks, window, Track 1 reproduction
 ```
 
 No data and no weights are kept in Git. The screenshots are rendered from a synthetic recording
@@ -370,8 +478,8 @@ No data and no weights are kept in Git. The screenshots are rendered from a synt
 |---|---|
 | 0.1 | Default workflow with the template baseline and Zhu DCT: intake and conversion, window, plots, metrics drawer, notifications, setup with flags |
 | 0.2 | The seven learned models (CardioGAN, PPGFlowECG, RDDM, CLEP-GAN, Chiu, P2E-WGAN, Yalcin) through ONNX Runtime (DirectML / CUDA / CPU) and PyTorch, in a separate engine process; device probe; downloads with checksums; speed measured at setup |
-| 0.3 | Export (PNG / PDF + TXT, one PDF, reconstructed ECG files in the input's format), Save / Save as, cache of earlier entries |
-| 0.4 | Large-file mode (up to 2 h, preview, time left, Abort), compare with a previous entry, resident engine, `--add-model` checks |
+| 0.3 | Export (PNG / PDF + TXT, one PDF, reconstructed ECG files in the input's format), Save / Save as, cache of every run with File → Recent, rows of windows as separate recordings, example recordings |
+| 0.4 | Large-file mode (up to 2 h, preview, time left, Abort), compare with a previous entry, resident engine in the system tray, `--add-model` with its automatic checks |
 
 ## References
 
